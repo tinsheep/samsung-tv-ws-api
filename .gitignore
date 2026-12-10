@@ -137,3 +137,6 @@ dmypy.json
 # extras
 .idea/
 _development/
+
+# Frame TV auth tokens from example/recolor_mats.py
+example/tokens/
