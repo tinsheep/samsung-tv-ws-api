@@ -6,6 +6,8 @@ Randomly recolor the mats on a Samsung Frame TV's "My Photos".
 3. For every photo in My Photos that has a mat, picks a random color from
    black, neutral (grey), sand and sage, keeping the mat style
    (e.g. shadowbox_polar -> shadowbox_sage). Photos with no mat are skipped.
+4. Sets the slideshow to shuffle My Photos every 60 minutes and turns off
+   sleep after no motion (the motion timer).
 
 Usage:
     python example/recolor_mats.py               # discover, pick, apply
@@ -13,9 +15,12 @@ Usage:
     python example/recolor_mats.py --host 192.168.1.50
     python example/recolor_mats.py --list-colors # show the TV's mat colors
     python example/recolor_mats.py --colors black,navy
+    python example/recolor_mats.py --settings-only        # skip the mats
+    python example/recolor_mats.py --slideshow-minutes 30 # or 0 to leave as is
+    python example/recolor_mats.py --keep-sleep           # leave motion timer
 
-The first connection to each TV pops up an "Allow" prompt on the TV. The token
-is saved to tokens/<ip>.txt next to this script so you only approve it once.
+The first connection to each TV may pop up an "Allow" prompt on the TV. If the
+TV issues a token, it is saved to tokens/<ip>.txt next to this script.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
+import json
 import logging
 from pathlib import Path
 import random
@@ -199,6 +205,38 @@ def recolor(art, colors: list[str], dry_run: bool) -> None:
     print(f"\nDone: {changed} {verb}, {skipped} skipped, {failed} failed.")
 
 
+def motion_timer(art) -> str | None:
+    data = art.get_artmode_settings().get("data")
+    items = json.loads(data) if isinstance(data, str) else []
+    return next((i["value"] for i in items if i.get("item") == "motion_timer"), None)
+
+
+def apply_settings(art, slideshow_minutes: int, sleep_off: bool, dry_run: bool) -> None:
+    print()
+    if sleep_off:
+        before = motion_timer(art)
+        if before == "off":
+            print("Sleep after no motion: already off")
+        elif dry_run:
+            print(f"Sleep after no motion: would turn off (now {before})")
+        else:
+            art.set_motion_timer("off")
+            print(f"Sleep after no motion: turned off (was {before}, now {motion_timer(art)})")
+
+    # The TV does not report its slideshow setting, so it is always (re)applied.
+    if slideshow_minutes > 0:
+        if dry_run:
+            print(f"Slideshow: would set shuffle My Photos every {slideshow_minutes} min")
+        else:
+            r = art.set_slideshow_status(
+                duration=slideshow_minutes, type=True, category_id=MY_PHOTOS
+            )
+            print(
+                f"Slideshow: set {r.get('type')} {r.get('category_id')}"
+                f" every {r.get('value')} min"
+            )
+
+
 # --------------------------------------------------------------------------
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -211,6 +249,22 @@ def main() -> int:
     )
     parser.add_argument(
         "--list-colors", action="store_true", help="print the TV's mat colors"
+    )
+    parser.add_argument(
+        "--settings-only",
+        action="store_true",
+        help="apply slideshow/sleep settings without recoloring mats",
+    )
+    parser.add_argument(
+        "--slideshow-minutes",
+        type=int,
+        default=60,
+        help="shuffle My Photos every N minutes (default 60; 0 = leave as is)",
+    )
+    parser.add_argument(
+        "--keep-sleep",
+        action="store_true",
+        help="leave the sleep-after-no-motion timer unchanged",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
@@ -241,18 +295,20 @@ def main() -> int:
     )
     art = tv.art()
 
-    available_colors = tv_colors(art)
     if args.list_colors:
-        print("Mat colors on this TV:", ", ".join(available_colors))
+        print("Mat colors on this TV:", ", ".join(tv_colors(art)))
         return 0
 
-    colors = [c.strip() for c in re.split(r"[,\s]+", args.colors) if c.strip()]
-    unknown = [c for c in colors if available_colors and c not in available_colors]
-    if unknown:
-        print(f"Unknown color(s) {unknown}. TV supports: {available_colors}")
-        return 1
+    if not args.settings_only:
+        available_colors = tv_colors(art)
+        colors = [c.strip() for c in re.split(r"[,\s]+", args.colors) if c.strip()]
+        unknown = [c for c in colors if available_colors and c not in available_colors]
+        if unknown:
+            print(f"Unknown color(s) {unknown}. TV supports: {available_colors}")
+            return 1
+        recolor(art, colors, args.dry_run)
 
-    recolor(art, colors, args.dry_run)
+    apply_settings(art, args.slideshow_minutes, not args.keep_sleep, args.dry_run)
     art.close()
     return 0
 
